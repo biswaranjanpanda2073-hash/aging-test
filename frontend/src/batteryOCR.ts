@@ -19,6 +19,7 @@
 import { loadPhoto, mapGuide, cropPhoto, type Photo, type Rect } from './photo';
 import { newWorker } from './ocr';
 import { API_BASE } from './api';
+import { getAuthToken } from './authStore';
 
 // ── Re-exported types so callers need not change their import surface ─────────
 
@@ -162,6 +163,53 @@ function extractStatusBar(source: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /**
+ * Convert a canvas to high-contrast grayscale and upscale small crops for sharper OCR.
+ */
+function preprocessForClientOcr(source: HTMLCanvasElement): HTMLCanvasElement {
+  const minWidth = 520;
+  const scale = source.width < minWidth ? Math.min(3, minWidth / Math.max(1, source.width)) : 1;
+  const w = Math.max(1, Math.round(source.width * scale));
+  const h = Math.max(1, Math.round(source.height * scale));
+
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return source;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, w, h);
+
+  try {
+    const img = ctx.getImageData(0, 0, w, h);
+    const data = img.data;
+    let minLum = 255;
+    let maxLum = 0;
+
+    // First pass: grayscale + find dynamic range
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+      data[i] = data[i + 1] = data[i + 2] = lum;
+    }
+
+    // Second pass: contrast stretch + slight gamma boost for crisp LCD/OLED digits
+    const span = Math.max(24, maxLum - minLum);
+    for (let i = 0; i < data.length; i += 4) {
+      const norm = Math.max(0, Math.min(255, ((data[i] - minLum) / span) * 255));
+      const boosted = norm < 128 ? norm * 0.85 : Math.min(255, norm * 1.1);
+      data[i] = data[i + 1] = data[i + 2] = boosted;
+    }
+    ctx.putImageData(img, 0, 0);
+  } catch {
+    /* ignore pixel manipulation errors */
+  }
+  return out;
+}
+
+/**
  * Fast client-side OCR using warm Tesseract.js directly on phone CPU
  */
 async function fastClientOCR(
@@ -173,7 +221,8 @@ async function fastClientOCR(
     if (signal?.aborted) return null;
     const worker = await warmClientWorker();
     if (!worker || signal?.aborted) return null;
-    const res = await worker.recognize(canvas);
+    const enhanced = preprocessForClientOcr(canvas);
+    const res = await worker.recognize(enhanced);
     if (signal?.aborted) return null;
 
     const raw = (res?.data?.text || '').trim();
@@ -269,7 +318,7 @@ export async function detectBatteryPercentage(
   // ── 4. Encode canvas → JPEG blob for backend ────────────────────────
   let blob: Blob;
   try {
-    blob = await canvasToJpegBlob(uploadCanvas, 0.85);
+    blob = await canvasToJpegBlob(uploadCanvas, 0.92);
   } catch {
     return fail('Could not encode photo for upload.');
   }
@@ -292,8 +341,11 @@ export async function detectBatteryPercentage(
     }
     const timer = setTimeout(() => controller.abort(), 20000);
     try {
+      const token = getAuthToken();
+      const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
       const response = await fetch(`${API_BASE}/battery-ocr`, {
         method: 'POST',
+        headers,
         body: form,
         signal: controller.signal,
         cache: 'no-store',
@@ -407,7 +459,7 @@ export async function recognizeBatteryFromCanvas(
   const uploadCanvas = limitCanvasLongSide(canvas, 1280);
   let blob: Blob;
   try {
-    blob = await canvasToJpegBlob(uploadCanvas, 0.85);
+    blob = await canvasToJpegBlob(uploadCanvas, 0.92);
   } catch {
     return { success: false, error: 'Frame encode failed' };
   }
@@ -424,8 +476,11 @@ export async function recognizeBatteryFromCanvas(
       signal.addEventListener('abort', abortHandler, { once: true });
     }
     const timer = setTimeout(() => controller.abort(), 6000);
+    const token = getAuthToken();
+    const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
     const res = await fetch(`${API_BASE}/battery-ocr`, {
       method: 'POST',
+      headers,
       body: form,
       signal: controller.signal,
       cache: 'no-store',

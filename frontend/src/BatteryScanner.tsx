@@ -199,11 +199,17 @@ export function BatteryScanner({
     } catch { /* ignore */ }
 
     // If hardware zoom was applied, the video stream is already zoomed optically/digitally.
-    // If not, apply digital zoom crop on the canvas.
+    // Otherwise, map the alignment guide box into the digitally-zoomed raw video frame.
     const digitalScale = hasHardwareZoom ? 1.0 : zoom;
+    const effectiveGuide: NormalizedRect = {
+      x: Math.max(0, 0.5 + (BATTERY_GUIDE.x - 0.5) / digitalScale),
+      y: Math.max(0, 0.5 + (BATTERY_GUIDE.y - 0.5) / digitalScale),
+      width: Math.min(1, BATTERY_GUIDE.width / digitalScale),
+      height: Math.min(1, BATTERY_GUIDE.height / digitalScale),
+    };
     const canvas = captureFrameFromVideo(video, {
-      digitalZoom: digitalScale,
-      maxDimension: 1280,
+      guideRect: effectiveGuide,
+      maxDimension: 1920,
     });
 
     shutdownCamera();
