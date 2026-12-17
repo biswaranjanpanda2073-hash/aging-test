@@ -5,9 +5,11 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from filelock import Timeout  # type: ignore
 from . import config
+from .auth import UserStore, create_token, require_roles
 from .schemas import Capture, Reading, Restart, Device
 from .storage import Store
 from .workflow import Workflow
@@ -15,10 +17,43 @@ from .security import SecurityGuard
 from .battery_ocr import run_battery_ocr
 
 
-def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None, origins=None, rate_limit=600):
+class LoginRequest(BaseModel):
+    username: str
+    pin: str
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    full_name: str
+    role: str
+    pin: str
+
+
+class UpdateUserRequest(BaseModel):
+    full_name: str | None = None
+    role: str | None = None
+    is_active: bool | None = None
+    pin: str | None = None
+
+
+class ChangePinRequest(BaseModel):
+    current_pin: str
+    new_pin: str
+
+
+ALL_ROLES = ('admin', 'supervisor', 'quality', 'operator')
+QUALITY_PLUS = ('admin', 'supervisor', 'quality')
+SUPERVISOR_PLUS = ('admin', 'supervisor')
+ADMIN_ONLY = ('admin',)
+
+
+def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None, origins=None, rate_limit=600, require_auth=config.RBAC_ENABLED):
     app = FastAPI(title='Production Aging Test', docs_url=None, redoc_url=None, openapi_url=None)
     workflow = Workflow(Store(path), interval)
+    user_store = UserStore()
     app.state.workflow = workflow
+    app.state.user_store = user_store
+    app.state.require_auth = require_auth
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_request, _error):
@@ -46,6 +81,47 @@ def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None,
         workflow.store.transaction(lambda book: None, False)
         return {'status': 'ok'}
 
+    @app.post('/api/auth/login')
+    def login(body: LoginRequest):
+        user = user_store.authenticate(body.username, body.pin)
+        token = create_token(user)
+        return {'token': token, 'user': user}
+
+    @app.get('/api/auth/me')
+    def me(current_user: dict = require_roles(*ALL_ROLES)):
+        return {
+            'id': current_user.get('sub'),
+            'username': current_user.get('username'),
+            'full_name': current_user.get('full_name'),
+            'role': current_user.get('role'),
+        }
+
+    @app.post('/api/auth/change-pin')
+    def change_pin(body: ChangePinRequest, current_user: dict = require_roles(*ALL_ROLES)):
+        user_store.change_own_pin(int(current_user['sub']), body.current_pin, body.new_pin)
+        return {'status': 'ok'}
+
+    @app.get('/api/admin/users')
+    def list_users(_admin: dict = require_roles(*ADMIN_ONLY)):
+        return {'users': user_store.list_users()}
+
+    @app.post('/api/admin/users')
+    def create_user(body: CreateUserRequest, _admin: dict = require_roles(*ADMIN_ONLY)):
+        user = user_store.create_user(body.username, body.full_name, body.role, body.pin)
+        return {'user': user}
+
+    @app.patch('/api/admin/users/{user_id}')
+    def update_user(user_id: int, body: UpdateUserRequest, admin: dict = require_roles(*ADMIN_ONLY)):
+        user = user_store.update_user(
+            user_id=user_id,
+            actor_id=int(admin['sub']),
+            full_name=body.full_name,
+            role=body.role,
+            is_active=body.is_active,
+            pin=body.pin,
+        )
+        return {'user': user}
+
     @app.post('/api/battery-ocr')
     async def battery_ocr(
         image: UploadFile = File(...),
@@ -54,6 +130,7 @@ def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None,
         crop_w: float | None = Form(default=None),
         crop_h: float | None = Form(default=None),
         mode: str | None = Form(default=None),
+        _user: dict = require_roles(*ALL_ROLES),
     ):
         """OCR a battery percentage from an uploaded image.
 
@@ -82,52 +159,52 @@ def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None,
         return result
 
     @app.get('/api/config')
-    def settings():
+    def settings(_user: dict = require_roles(*ALL_ROLES)):
         return {'serial_regex': config.SERIAL_REGEX, 'checkpoint_interval_seconds': interval}
 
     @app.post('/api/captures')
-    def capture(request: Capture):
+    def capture(request: Capture, _user: dict = require_roles(*ALL_ROLES)):
         return workflow.capture(request)
 
     @app.post('/api/devices/register', response_model=Device)
-    def register(reading: Reading):
+    def register(reading: Reading, _user: dict = require_roles(*ALL_ROLES)):
         return workflow.reading('register', reading)
 
     @app.get('/api/devices/{serial}', response_model=Device)
     @app.get('/api/devices/{serial}/status', response_model=Device)
-    def device(serial: str):
+    def device(serial: str, _user: dict = require_roles(*ALL_ROLES)):
         return workflow.get(serial)
 
     @app.delete('/api/devices/{serial}')
     @app.post('/api/devices/{serial}/delete')
-    def delete_device(serial: str):
+    def delete_device(serial: str, _user: dict = require_roles(*SUPERVISOR_PLUS)):
         return workflow.delete(serial)
 
     @app.post('/api/devices/{serial}/restart', response_model=Device)
-    def restart(serial: str, request: Restart):
+    def restart(serial: str, request: Restart, _user: dict = require_roles(*QUALITY_PLUS)):
         return workflow.restart(serial, request)
 
     @app.post('/api/devices/{serial}/aging/{checkpoint}', response_model=Device)
-    def checkpoint(serial: str, checkpoint: str, reading: Reading):
+    def checkpoint(serial: str, checkpoint: str, reading: Reading, _user: dict = require_roles(*ALL_ROLES)):
         if checkpoint not in ['h1', 'h2', 'h3', 'h4']:
             raise HTTPException(404, 'Unknown checkpoint.')
         return workflow.reading(checkpoint, reading, serial)
 
     @app.post('/api/devices/{serial}/{action}', response_model=Device)
-    def reading(serial: str, action: str, reading: Reading):
+    def reading(serial: str, action: str, reading: Reading, _user: dict = require_roles(*ALL_ROLES)):
         if action not in ['start-aging', 'post-aging']:
             raise HTTPException(404, 'Unknown action.')
         return workflow.reading(action, reading, serial)
 
     @app.post('/api/readings/{action}', response_model=Device)
-    def submit_reading(action: str, reading: Reading):
+    def submit_reading(action: str, reading: Reading, _user: dict = require_roles(*ALL_ROLES)):
         if action not in ['register', 'start-aging', 'post-aging', 'h1', 'h2', 'h3', 'h4']:
             raise HTTPException(404, 'Unknown action.')
         target = None if action == 'register' else reading.serial_number
         return workflow.reading(action, reading, target)
 
     @app.get('/api/admin/export-excel')
-    def export_excel():
+    def export_excel(_user: dict = require_roles(*QUALITY_PLUS)):
         """Export the current live Excel workbook containing all collected aging test records."""
         if not path.exists():
             raise HTTPException(404, 'Workbook does not exist yet.')
@@ -139,7 +216,7 @@ def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None,
 
     @app.get('/api/admin/resync-to-db')
     @app.post('/api/admin/resync-to-db')
-    def resync_to_db():
+    def resync_to_db(_user: dict = require_roles(*ADMIN_ONLY)):
         """Resync all devices stored in Excel into Neon PostgreSQL / Supabase."""
         try:
             return workflow.resync_all_to_db()
@@ -147,7 +224,7 @@ def create_app(path=config.FILE, interval=config.CHECKPOINT_SECONDS, hosts=None,
             return JSONResponse({'status': 'error', 'detail': str(e)}, 500)
 
     @app.post('/api/readings/bulk')
-    def bulk_submit_readings(items: list[dict]):
+    def bulk_submit_readings(items: list[dict], _user: dict = require_roles(*ALL_ROLES)):
         """Batch ingestion for offline-queued readings from operators."""
         results = []
         errors = []

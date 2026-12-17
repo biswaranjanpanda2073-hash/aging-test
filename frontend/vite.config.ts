@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const BUILD_TIME = Date.now();
-const BUILD_ID = `v1.3.1_${BUILD_TIME}`;
+const BUILD_ID = `v1.4.0_${BUILD_TIME}`;
 
 function versionPlugin() {
   return {
     name: 'generate-version-json',
     buildStart() {
       const versionData = {
-        version: '1.3.1',
+        version: '1.4.0',
         buildTime: BUILD_TIME,
         buildId: BUILD_ID,
       };
@@ -23,7 +23,7 @@ function versionPlugin() {
       const distDir = path.resolve(process.cwd(), 'dist');
       if (fs.existsSync(distDir)) {
         const versionData = {
-          version: '1.3.1',
+          version: '1.4.0',
           buildTime: BUILD_TIME,
           buildId: BUILD_ID,
         };
@@ -47,12 +47,13 @@ export default defineConfig(({mode, command}) => {
     define: {
       __APP_BUILD_TIME__: JSON.stringify(BUILD_TIME),
       __APP_BUILD_ID__: JSON.stringify(BUILD_ID),
-      __APP_VERSION__: JSON.stringify('1.3.1'),
+      __APP_VERSION__: JSON.stringify('1.4.0'),
     },
     server: {
       host: '0.0.0.0',
       port: 5173,
       strictPort: true,
+      allowedHosts: true,
       cors: false,
       fs: {
         strict: true,

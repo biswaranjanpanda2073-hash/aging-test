@@ -62,3 +62,15 @@ def is_supabase_enabled() -> bool:
 
 SUPABASE_SYNC_ENABLED = is_supabase_enabled()
 DB_SYNC_ENABLED = is_db_enabled()
+
+# RBAC & Authentication settings
+def is_rbac_enabled() -> bool:
+    if 'pytest' in sys.modules or os.getenv('ENVIRONMENT') == 'test' or os.getenv('PYTEST_CURRENT_TEST'):
+        return False
+    return os.getenv('RBAC_ENABLED', 'true').lower() in ('true', '1', 'yes')
+
+RBAC_ENABLED = is_rbac_enabled()
+AUTH_SECRET = os.getenv('AUTH_SECRET', 'tohands-aging-dev-secret-change-in-render')
+TOKEN_TTL_SECONDS = int(os.getenv('TOKEN_TTL_SECONDS', '43200'))  # 12 hours
+ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
+ADMIN_PIN = os.getenv('ADMIN_PIN', '123456')

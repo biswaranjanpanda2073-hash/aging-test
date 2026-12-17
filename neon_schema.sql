@@ -65,6 +65,30 @@ CREATE TABLE IF NOT EXISTS public.sync_log (
     action TEXT NOT NULL,
     battery_percent INTEGER,
     source TEXT DEFAULT 'offline_sync',
+    performed_by TEXT,
     synced_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_sync_log_serial ON public.sync_log(serial_number);
+ALTER TABLE public.sync_log ADD COLUMN IF NOT EXISTS performed_by TEXT;
+
+-- 5. Role-Based Access Control (RBAC) users table
+CREATE TABLE IF NOT EXISTS public.users (
+    id BIGSERIAL PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    full_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'supervisor', 'quality', 'operator')),
+    pin_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    last_login_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_username ON public.users(username);
+CREATE INDEX IF NOT EXISTS idx_users_role ON public.users(role);
+
+DROP TRIGGER IF EXISTS set_users_updated_at ON public.users;
+CREATE TRIGGER set_users_updated_at
+    BEFORE UPDATE ON public.users
+    FOR EACH ROW
+    EXECUTE FUNCTION public.handle_device_updated_at();

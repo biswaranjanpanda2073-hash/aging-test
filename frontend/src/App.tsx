@@ -6,10 +6,21 @@ import { parseQRSerial } from './qr';
 import { detectBatteryPercentage, warmClientWorker } from './batteryOCR';
 import { UpdatePrompt } from './UpdatePrompt';
 import { SyncStatusBar } from './SyncStatusBar';
+import { LoginScreen } from './LoginScreen';
+import { UserManagement } from './UserManagement';
+import {
+  canDeleteDevice,
+  canManageUsers,
+  clearAuthSession,
+  formatRoleLabel,
+  getAuthToken,
+  getStoredUser,
+  subscribeAuthChange,
+} from './authStore';
 import { initSyncManager } from './syncManager';
 import { submitLocalFirst, lookupDeviceWithOfflineFallback } from './offlineService';
 import type { Photo } from './photo';
-import type { Action, Device, Reading, IssueCategory, PowerTestResult } from './types';
+import type { Action, AuthUser, Device, Reading, IssueCategory, PowerTestResult } from './types';
 
 const modules = [
   { name: 'Device Registration', description: 'Scan QR and initial battery', number: '01' },
@@ -20,6 +31,7 @@ const modules = [
 const label = (value: string) => value.replaceAll('_', ' ').replaceAll('-', ' ');
 
 export default function App() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => (getAuthToken() ? getStoredUser() : null));
   const [page, setPage] = useState<number | null>(null);
   const [connected, setConnected] = useState(false);
   const [regex, setRegex] = useState('^T[0-9]{3}R[0-9][A-Z]{3}[0-9]{5}$');
@@ -692,6 +704,23 @@ export default function App() {
     setMessage(`Device ${targetSerial} was deleted from Excel successfully.`);
   });
 
+  useEffect(() => {
+    return subscribeAuthChange(() => {
+      const token = getAuthToken();
+      const stored = getStoredUser();
+      setAuthUser(token && stored ? stored : null);
+    });
+  }, []);
+
+  if (!authUser) {
+    return (
+      <>
+        <UpdatePrompt />
+        <LoginScreen onSuccess={(u) => setAuthUser(u)} />
+      </>
+    );
+  }
+
   return (
     <div className="app">
       <UpdatePrompt />
@@ -700,11 +729,35 @@ export default function App() {
           <span className="brand-mark">t.</span>tohands
           <span className="division">PRODUCTION</span>
         </a>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <SyncStatusBar />
           <span className={'connection ' + (connected ? 'online' : 'offline')}>
             {connected ? 'Server connected' : 'Server not connected'}
           </span>
+          <span
+            style={{
+              fontSize: '12px',
+              fontWeight: 600,
+              padding: '4px 10px',
+              borderRadius: '999px',
+              background: '#eef2f0',
+              color: '#18362c',
+            }}
+          >
+            {authUser.full_name} • {formatRoleLabel(authUser.role)}
+          </span>
+          <button
+            type="button"
+            className="secondary"
+            style={{ padding: '4px 10px', fontSize: '12px' }}
+            onClick={() => {
+              clearAuthSession();
+              setAuthUser(null);
+              setPage(null);
+            }}
+          >
+            Logout
+          </button>
         </div>
       </header>
 
@@ -772,12 +825,37 @@ export default function App() {
                   </button>
                 </div>
               ))}
+              {canManageUsers(authUser.role) && (
+                <div
+                  className="home-card"
+                  onClick={() => navigate(3)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') navigate(3); }}
+                >
+                  <div>
+                    <div className="home-card-header">
+                      <span className="home-card-number">04</span>
+                      <h2 className="home-card-title">User Management</h2>
+                    </div>
+                    <p className="home-card-desc">Add users, assign roles, reset PINs, and manage access</p>
+                  </div>
+                  <button type="button" className="home-card-btn">
+                    Open User Management →
+                  </button>
+                </div>
+              )}
             </div>
           </section>
         )}
 
-        {/* ----------------- STAGE PAGES (page !== null) ----------------- */}
-        {page !== null && (
+        {/* ----------------- USER MANAGEMENT (page === 3, Admin only) ----------------- */}
+        {page === 3 && canManageUsers(authUser.role) && (
+          <UserManagement currentUser={authUser} onBack={() => navigate(null)} />
+        )}
+
+        {/* ----------------- STAGE PAGES (page === 0, 1, 2) ----------------- */}
+        {page !== null && page !== 3 && (
           <>
             <div className="back-row">
               <button type="button" className="btn-back" onClick={() => navigate(null)}>
@@ -1643,15 +1721,17 @@ export default function App() {
                               >
                                 ＋ Scan Next Device
                               </button>
-                              <button
-                                type="button"
-                                className="text-button"
-                                style={{ color: '#b3261e', padding: '8px 12px', fontSize: 13 }}
-                                disabled={busy}
-                                onClick={() => void deleteDeviceRecord()}
-                              >
-                                🗑 Delete
-                              </button>
+                              {canDeleteDevice(authUser.role) && (
+                                <button
+                                  type="button"
+                                  className="text-button"
+                                  style={{ color: '#b3261e', padding: '8px 12px', fontSize: 13 }}
+                                  disabled={busy}
+                                  onClick={() => void deleteDeviceRecord()}
+                                >
+                                  🗑 Delete
+                                </button>
+                              )}
                             </div>
                           </div>
 

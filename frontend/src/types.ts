@@ -1,3 +1,15 @@
+export type UserRole = 'admin' | 'supervisor' | 'quality' | 'operator';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  full_name: string;
+  role: UserRole;
+  is_active?: boolean;
+  last_login_at?: string | null;
+  created_at?: string | null;
+}
+
 export type Action = 'register' | 'start-aging' | 'h1' | 'h2' | 'h3' | 'h4' | 'post-aging';
 export type IssueCategory = 'Display issue' | 'Crashing / hanging issue' | 'Other issue';
 export type PowerTestResult = 'Pass' | 'Fail' | 'Hold';

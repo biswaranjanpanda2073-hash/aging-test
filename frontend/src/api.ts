@@ -4,7 +4,8 @@
  * All requests go to relative  /api/...  URLs which Firebase Hosting rewrites
  * to the Cloud Function.  No Supabase client, no VITE_BACKEND_URL, no port 8000.
  */
-import type { Action, Device, Reading } from './types';
+import type { Action, AuthUser, Device, Reading, UserRole } from './types';
+import { clearAuthSession, getAuthToken } from './authStore';
 
 export class ApiError extends Error {
   status: number;
@@ -27,8 +28,16 @@ async function _fetch<T>(
 ): Promise<T> {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${API_BASE}${cleanPath}`;
-  const res = await fetch(url, { ...options, signal });
+  const token = getAuthToken();
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(url, { ...options, headers, signal });
   if (!res.ok) {
+    if (res.status === 401 && !cleanPath.startsWith('/auth/login')) {
+      clearAuthSession();
+    }
     let msg = `HTTP ${res.status}`;
     try {
       const body = await res.json();
@@ -76,4 +85,44 @@ export async function submit(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(reading),
   });
+}
+
+// ── Auth & User Management APIs ──────────────────────────────────────────────
+export async function loginWithPin(username: string, pin: string): Promise<{ token: string; user: AuthUser }> {
+  return _fetch<{ token: string; user: AuthUser }>('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, pin }),
+  });
+}
+
+export async function fetchUsers(): Promise<AuthUser[]> {
+  const res = await _fetch<{ users: AuthUser[] }>('/admin/users');
+  return res.users || [];
+}
+
+export async function createUser(payload: {
+  username: string;
+  full_name: string;
+  role: UserRole;
+  pin: string;
+}): Promise<AuthUser> {
+  const res = await _fetch<{ user: AuthUser }>('/admin/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.user;
+}
+
+export async function updateUser(
+  userId: number,
+  payload: { full_name?: string; role?: UserRole; is_active?: boolean; pin?: string },
+): Promise<AuthUser> {
+  const res = await _fetch<{ user: AuthUser }>(`/admin/users/${userId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.user;
 }
